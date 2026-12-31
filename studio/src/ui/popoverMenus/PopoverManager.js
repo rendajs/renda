@@ -9,6 +9,12 @@ export class PopoverManager {
 	 */
 	#activePopovers = [];
 
+	/** @type {Set<HTMLElement>} */
+	#inertElements = new Set();
+	/** @type {HTMLElement?} */
+	#previousFocus = null;
+	#backgroundObserver = typeof MutationObserver == "undefined" ? null : new MutationObserver(() => this.#makeBackgroundInert());
+
 	constructor() {
 		this.curtainEl = document.createElement("div");
 		this.curtainEl.classList.add("popover-curtain");
@@ -90,6 +96,7 @@ export class PopoverManager {
 		}
 
 		this.#activePopovers.splice(idx, 1);
+		popover.removeOnNeedsCurtainChange(this.#updateCurtainActive);
 		this.#updateCurtainActive();
 		this.#updateBodyClickListener();
 		return true;
@@ -120,17 +127,59 @@ export class PopoverManager {
 			return;
 		}
 
-		this.#activePopovers.forEach((p) => {
-			p.close();
-		});
+		// Closing a popover removes it from the active list.
+		for (const popover of [...this.#activePopovers]) {
+			popover.close();
+		}
 	};
+
+	/** @param {KeyboardEvent} e */
+	#onKeyDown = (e) => {
+		if (e.key != "Escape" || e.defaultPrevented || e.isComposing) return;
+		e.preventDefault();
+		this.getLastPopover().close();
+	};
+
+	#makeBackgroundInert() {
+		for (const child of document.body.children) {
+			if (!child.classList.contains("studio-window-root") && !child.classList.contains("project-selector-window")) continue;
+			const el = /** @type {HTMLElement} */ (child);
+			if (el.inert) continue;
+			const focused = document.activeElement;
+			if (focused && el.contains(focused) && focused instanceof HTMLElement) {
+				this.#previousFocus = focused;
+			}
+			el.inert = true;
+			this.#inertElements.add(el);
+		}
+	}
 
 	#updateCurtainActive = () => {
 		const needsCurtain = this.#activePopovers.some((p) => p.needsCurtain);
+		if (needsCurtain == Boolean(this.curtainEl.parentElement)) return;
+
 		if (needsCurtain) {
 			document.body.appendChild(this.curtainEl);
+			this.#makeBackgroundInert();
+			// The workspace can be replaced or the project selector shown while a menu is open.
+			this.#backgroundObserver?.observe(document.body, { childList: true });
+			document.body.addEventListener("keydown", this.#onKeyDown);
 		} else {
+			document.body.removeEventListener("keydown", this.#onKeyDown);
+			this.#backgroundObserver?.disconnect();
 			this.curtainEl.remove();
+			for (const el of this.#inertElements) {
+				el.inert = false;
+			}
+			this.#inertElements.clear();
+			const previousFocus = this.#previousFocus;
+			this.#previousFocus = null;
+			const focused = document.activeElement;
+			// Don't take focus away from another popover or a control focused by an action.
+			const closingPopoverFocused = focused?.closest(".popover") && !this.#activePopovers.some((p) => p.el.contains(focused));
+			if (previousFocus && (focused == document.body || closingPopoverFocused)) {
+				previousFocus.focus({ preventScroll: true });
+			}
 		}
 	};
 }
