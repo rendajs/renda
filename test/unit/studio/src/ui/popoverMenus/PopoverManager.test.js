@@ -1,4 +1,5 @@
 import { installFakeDocument, uninstallFakeDocument } from "fake-dom/FakeDocument.js";
+import { KeyboardEvent } from "fake-dom/FakeKeyboardEvent.js";
 import { FakeMouseEvent } from "fake-dom/FakeMouseEvent.js";
 import { assertEquals, assertExists, assertInstanceOf, assertStrictEquals, assertThrows } from "std/testing/asserts.ts";
 import { Popover } from "../../../../../../studio/src/ui/popoverMenus/Popover.js";
@@ -141,6 +142,94 @@ Deno.test({
 			// Some extra code is run in the next event loop when creating a popover.
 			// We need to wait for this code to run, otherwise the test sanitizer will complain.
 			await waitForMicrotasks();
+		} finally {
+			uninstall();
+		}
+	},
+});
+
+Deno.test({
+	name: "Only the studio and project selector behind the curtain become inert",
+	async fn() {
+		const { manager, uninstall } = basicManager();
+		try {
+			const root = document.createElement("div");
+			root.classList.add("studio-window-root");
+			const selector = document.createElement("div");
+			selector.classList.add("project-selector-window");
+			document.body.append(root, selector);
+
+			const first = manager.addPopover();
+			const second = manager.addPopover();
+			await waitForMicrotasks();
+			assertEquals(root.inert, true);
+			assertEquals(selector.inert, true);
+			assertEquals(!!first.el.inert, false);
+			assertEquals(!!second.el.inert, false);
+			assertEquals(!!manager.curtainEl.inert, false);
+
+			first.close();
+			assertEquals(root.inert, true);
+			second.setNeedsCurtain(false);
+			assertEquals(root.inert, false);
+			assertEquals(selector.inert, false);
+
+			second.setNeedsCurtain(true);
+			assertEquals(root.inert, true);
+			second.close();
+			assertEquals(root.inert, false);
+		} finally {
+			uninstall();
+		}
+	},
+});
+
+Deno.test({
+	name: "Escape dismisses one popover at a time and preserves existing inert state",
+	async fn() {
+		const { manager, uninstall } = basicManager();
+		try {
+			const root = document.createElement("div");
+			root.classList.add("studio-window-root");
+			root.inert = true;
+			document.body.appendChild(root);
+			const first = manager.addPopover();
+			const second = manager.createContextMenu();
+			await waitForMicrotasks();
+
+			const consumed = new KeyboardEvent("keydown", { key: "Escape", cancelable: true });
+			consumed.preventDefault();
+			document.body.dispatchEvent(consumed);
+			assertEquals(second.destructed, false);
+
+			document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+			assertEquals(second.destructed, true);
+			assertEquals(first.destructed, false);
+			document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+			assertEquals(first.destructed, true);
+			assertEquals(root.inert, true);
+		} finally {
+			uninstall();
+		}
+	},
+});
+
+Deno.test({
+	name: "Clicking outside closes all popovers and restores the background",
+	async fn() {
+		const { manager, uninstall } = basicManager();
+		try {
+			const root = document.createElement("div");
+			root.classList.add("studio-window-root");
+			document.body.appendChild(root);
+			const first = manager.addPopover();
+			const second = manager.addPopover();
+			await waitForMicrotasks();
+
+			document.body.dispatchEvent(new FakeMouseEvent("click"));
+			assertEquals(first.destructed, true);
+			assertEquals(second.destructed, true);
+			assertEquals(root.inert, false);
 		} finally {
 			uninstall();
 		}
